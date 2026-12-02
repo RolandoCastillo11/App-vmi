@@ -223,7 +223,7 @@ export default function App() {
               onNavigateToCatalog={() => setCurrentScreen('catalog')}
             />
           ) : (
-            <RouteScreen />
+            <RouteScreen userRole={role === 'cedis' ? 'cedis' : 'driver'} />
           )
         )}
         {currentScreen === 'cedis' && <CedisScreen onNavigate={setCurrentScreen as any} />}

@@ -38,6 +38,8 @@ import {
   getSupabaseShops,
   updateSupabaseOrderStatus,
   updateDriverLiveLocation,
+  getDriverLiveLocation,
+  subscribeToDriverLocation,
   saveRouteSettlement,
   Order,
   PodData,
@@ -160,7 +162,8 @@ const createLiveTruckIcon = () => {
   });
 };
 
-export default function RouteScreen() {
+export default function RouteScreen({ userRole = 'driver' }: { userRole?: 'driver' | 'cedis' }) {
+  const isCedisMonitor = userRole === 'cedis';
   const [shops, setShops] = useState<Location[]>([]);
   const [optimizedRoute, setOptimizedRoute] = useState<Location[]>([]);
   const [fullStreetCoords, setFullStreetCoords] = useState<[number, number][]>([]);
@@ -218,9 +221,42 @@ export default function RouteScreen() {
     };
   }, []);
 
-  // Simulación + Transmisión GPS en vivo sobre las calles trazadas
+  // Monitoreo pasivo del GPS en vivo cuando el rol es CEDIS (sin transmitir)
   useEffect(() => {
-    if (!isLiveGpsActive || fullStreetCoords.length === 0) return;
+    if (!isCedisMonitor) return;
+
+    let mounted = true;
+    getDriverLiveLocation('chofer-402').then((loc) => {
+      if (!mounted || !loc) return;
+      if (loc.lat && loc.lng) {
+        setTruckPosition([loc.lat, loc.lng]);
+      }
+      if (typeof loc.speedKmh === 'number') {
+        setTruckSpeedKmh(loc.speedKmh);
+      }
+      setIsLiveGpsActive(Boolean(loc.isActive));
+    });
+
+    const unsubscribe = subscribeToDriverLocation((loc) => {
+      if (!loc) return;
+      if (loc.lat && loc.lng) {
+        setTruckPosition([loc.lat, loc.lng]);
+      }
+      if (typeof loc.speedKmh === 'number') {
+        setTruckSpeedKmh(loc.speedKmh);
+      }
+      setIsLiveGpsActive(Boolean(loc.isActive));
+    });
+
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
+  }, [isCedisMonitor]);
+
+  // Simulación + Transmisión GPS en vivo sobre las calles trazadas (solo Chofer)
+  useEffect(() => {
+    if (isCedisMonitor || !isLiveGpsActive || fullStreetCoords.length === 0) return;
 
     // También suscribir GPS real del dispositivo si está disponible
     if ('geolocation' in navigator && gpsWatchIdRef.current === null) {
@@ -266,7 +302,7 @@ export default function RouteScreen() {
     }, 1800);
 
     return () => clearInterval(interval);
-  }, [isLiveGpsActive, fullStreetCoords, optimizedRoute, currentStopIndex]);
+  }, [isCedisMonitor, isLiveGpsActive, fullStreetCoords, optimizedRoute, currentStopIndex]);
 
   const toggleLiveGps = () => {
     const nextState = !isLiveGpsActive;
@@ -405,6 +441,7 @@ export default function RouteScreen() {
   };
 
   const handleOpenPod = (stop: Location) => {
+    if (isCedisMonitor || stop.id === distCenter.id) return;
     setSelectedStopForPod(stop);
     setIsPodOpen(true);
   };
@@ -485,6 +522,7 @@ export default function RouteScreen() {
   };
 
   const currentStop = optimizedRoute[currentStopIndex] || distCenter;
+  const isCedisOriginStop = currentStopIndex === 0 || currentStop.id === distCenter.id;
   const activeLeg: LegMetric | undefined = routeLegs[Math.max(0, currentStopIndex - 1)];
   const totalStopsCount = Math.max(0, optimizedRoute.length - 1);
   const deliveredCount = Object.values(deliveredStops).filter(Boolean).length;
@@ -528,7 +566,7 @@ export default function RouteScreen() {
   return (
     <div className="flex flex-col h-full bg-bg-main font-sans overflow-hidden">
       {/* Barra de Estado de Red / Sincronización Offline */}
-      {(!isOnline || pendingCount > 0) && (
+      {!isCedisMonitor && (!isOnline || pendingCount > 0) && (
         <div
           className={cn(
             'mx-3 mt-2 px-3 py-1.5 rounded-xl border text-[10px] font-bold flex items-center justify-between gap-2',
@@ -603,7 +641,7 @@ export default function RouteScreen() {
                 : 'text-text-muted hover:text-text-main'
             }`}
           >
-            <Wallet size={13} /> Caja
+            <Wallet size={13} /> {isCedisMonitor ? 'Cobranza' : 'Caja'}
           </button>
         </div>
       </div>
@@ -627,20 +665,34 @@ export default function RouteScreen() {
           </div>
 
           <div className="flex items-center gap-1 pointer-events-auto">
-            {/* Botón Transmitir GPS en Vivo */}
-            <button
-              type="button"
-              onClick={toggleLiveGps}
-              title="Transmitir GPS en Vivo a Tiendas y CEDIS"
-              className={`px-2.5 py-1.5 rounded-full border soft-shadow text-[10px] font-bold flex items-center gap-1 transition-all cursor-pointer ${
-                isLiveGpsActive
-                  ? 'bg-emerald-600 text-white border-emerald-500 animate-pulse'
-                  : 'bg-surface-card/95 text-text-main border-border-subtle hover:border-emerald-500'
-              }`}
-            >
-              <Radio className="w-3.5 h-3.5" />
-              <span>{isLiveGpsActive ? `${truckSpeedKmh} km/h` : 'GPS Vivo'}</span>
-            </button>
+            {/* Indicador / Control GPS en Vivo */}
+            {isCedisMonitor ? (
+              <div
+                title="Estado de monitoreo satelital de la unidad"
+                className={`px-2.5 py-1.5 rounded-full border soft-shadow text-[10px] font-bold flex items-center gap-1 ${
+                  isLiveGpsActive
+                    ? 'bg-emerald-600 text-white border-emerald-500'
+                    : 'bg-surface-card/95 text-text-main border-border-subtle'
+                }`}
+              >
+                <Radio className="w-3.5 h-3.5" />
+                <span>{isLiveGpsActive ? `Camión #402 • ${truckSpeedKmh} km/h` : 'Monitoreo CEDIS'}</span>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={toggleLiveGps}
+                title="Transmitir GPS en Vivo a Tiendas y CEDIS"
+                className={`px-2.5 py-1.5 rounded-full border soft-shadow text-[10px] font-bold flex items-center gap-1 transition-all cursor-pointer ${
+                  isLiveGpsActive
+                    ? 'bg-emerald-600 text-white border-emerald-500 animate-pulse'
+                    : 'bg-surface-card/95 text-text-main border-border-subtle hover:border-emerald-500'
+                }`}
+              >
+                <Radio className="w-3.5 h-3.5" />
+                <span>{isLiveGpsActive ? `${truckSpeedKmh} km/h` : 'GPS Vivo'}</span>
+              </button>
+            )}
 
             {/* Botón Ver Ruta Completa */}
             <button
@@ -839,7 +891,7 @@ export default function RouteScreen() {
                           }}
                           className="w-full py-1 px-2 rounded bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer"
                         >
-                          <ExternalLink size={11} /> Navegación GPS
+                          <ExternalLink size={11} /> {isCedisMonitor ? 'Ver Ubicación' : 'Navegación GPS'}
                         </button>
                         <button
                           type="button"
@@ -850,19 +902,33 @@ export default function RouteScreen() {
                           }}
                           className="w-full py-1 px-2 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer"
                         >
-                          <Share2 size={11} /> Avisar por WhatsApp
+                          <Share2 size={11} /> {isCedisMonitor ? 'Contactar WhatsApp' : 'Avisar por WhatsApp'}
                         </button>
-                        <button
-                          type="button"
-                          onMouseDown={(e) => e.stopPropagation()}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleOpenPod(shop);
-                          }}
-                          className="w-full py-1 px-2 rounded bg-gray-900 hover:bg-black text-white text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer"
-                        >
-                          <PenTool size={11} /> {isDelivered ? 'Ver Firma / Cobro' : 'Entrega y Firma POD'}
-                        </button>
+                        {isCedisMonitor ? (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleViewRemision(shop);
+                            }}
+                            className="w-full py-1 px-2 rounded bg-gray-900 hover:bg-black text-white text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                          >
+                            <FileText size={11} /> Ver Remisión
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleOpenPod(shop);
+                            }}
+                            className="w-full py-1 px-2 rounded bg-gray-900 hover:bg-black text-white text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                          >
+                            <PenTool size={11} /> {isDelivered ? 'Ver Firma / Cobro' : 'Entrega y Firma POD'}
+                          </button>
+                        )}
                       </div>
                     </div>
                   </Popup>
@@ -939,48 +1005,93 @@ export default function RouteScreen() {
               </div>
             </div>
 
-            {/* Botones de acción directa para el Chofer */}
-            <div className="grid grid-cols-4 gap-1.5 pt-1">
-              <button
-                type="button"
-                onClick={() => handleOpenGoogleMaps(currentStop.lat, currentStop.lng)}
-                className="py-2 px-1 rounded-xl bg-bg-main border border-border-subtle hover:border-blue-400 text-text-main text-[9px] font-bold flex flex-col items-center justify-center gap-1 transition-all cursor-pointer"
-              >
-                <Navigation size={13} className="text-blue-500" />
-                <span>GPS Calle</span>
-              </button>
+            {/* Botones de acción directa según rol y tipo de parada */}
+            {isCedisOriginStop ? (
+              <div className="pt-1 flex items-center justify-between gap-2">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-text-muted">
+                  Punto de Origen • Salida de Ruta
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleOpenGoogleMaps(currentStop.lat, currentStop.lng)}
+                  className="py-2 px-3 rounded-xl bg-bg-main border border-border-subtle hover:border-blue-400 text-text-main text-[10px] font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                >
+                  <Navigation size={13} className="text-blue-500" />
+                  <span>Ver en Mapa</span>
+                </button>
+              </div>
+            ) : isCedisMonitor ? (
+              <div className="grid grid-cols-3 gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => handleOpenGoogleMaps(currentStop.lat, currentStop.lng)}
+                  className="py-2 px-1 rounded-xl bg-bg-main border border-border-subtle hover:border-blue-400 text-text-main text-[9px] font-bold flex flex-col items-center justify-center gap-1 transition-all cursor-pointer"
+                >
+                  <Navigation size={13} className="text-blue-500" />
+                  <span>Ver Mapa</span>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => handleSendWhatsAppNotification(currentStop)}
-                className="py-2 px-1 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[9px] font-bold flex flex-col items-center justify-center gap-1 transition-all cursor-pointer hover:bg-emerald-500/20"
-              >
-                <Share2 size={13} className="text-emerald-600" />
-                <span>Avisar WPP</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => handleSendWhatsAppNotification(currentStop)}
+                  className="py-2 px-1 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[9px] font-bold flex flex-col items-center justify-center gap-1 transition-all cursor-pointer hover:bg-emerald-500/20"
+                >
+                  <Share2 size={13} className="text-emerald-600" />
+                  <span>WhatsApp</span>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => handleViewRemision(currentStop)}
-                className="py-2 px-1 rounded-xl bg-bg-main border border-border-subtle hover:border-amber-400 text-text-main text-[9px] font-bold flex flex-col items-center justify-center gap-1 transition-all cursor-pointer"
-              >
-                <FileText size={13} className="text-amber-500" />
-                <span>Remisión</span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => handleViewRemision(currentStop)}
+                  className="py-2 px-1 rounded-xl bg-bg-main border border-border-subtle hover:border-amber-400 text-text-main text-[9px] font-bold flex flex-col items-center justify-center gap-1 transition-all cursor-pointer"
+                >
+                  <FileText size={13} className="text-amber-500" />
+                  <span>Remisión</span>
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-4 gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => handleOpenGoogleMaps(currentStop.lat, currentStop.lng)}
+                  className="py-2 px-1 rounded-xl bg-bg-main border border-border-subtle hover:border-blue-400 text-text-main text-[9px] font-bold flex flex-col items-center justify-center gap-1 transition-all cursor-pointer"
+                >
+                  <Navigation size={13} className="text-blue-500" />
+                  <span>GPS Calle</span>
+                </button>
 
-              <button
-                type="button"
-                onClick={() => handleOpenPod(currentStop)}
-                className={`py-2 px-1 rounded-xl text-[9px] font-bold flex flex-col items-center justify-center gap-1 shadow transition-all cursor-pointer ${
-                  deliveredStops[currentStop.id]
-                    ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                    : 'bg-gradient-to-r from-orange-500 to-amber-500 text-white hover:brightness-110 active:scale-95'
-                }`}
-              >
-                <PenTool size={13} />
-                <span>{deliveredStops[currentStop.id] ? 'Liquidado' : 'Cobrar / POD'}</span>
-              </button>
-            </div>
+                <button
+                  type="button"
+                  onClick={() => handleSendWhatsAppNotification(currentStop)}
+                  className="py-2 px-1 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[9px] font-bold flex flex-col items-center justify-center gap-1 transition-all cursor-pointer hover:bg-emerald-500/20"
+                >
+                  <Share2 size={13} className="text-emerald-600" />
+                  <span>Avisar WPP</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleViewRemision(currentStop)}
+                  className="py-2 px-1 rounded-xl bg-bg-main border border-border-subtle hover:border-amber-400 text-text-main text-[9px] font-bold flex flex-col items-center justify-center gap-1 transition-all cursor-pointer"
+                >
+                  <FileText size={13} className="text-amber-500" />
+                  <span>Remisión</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleOpenPod(currentStop)}
+                  className={`py-2 px-1 rounded-xl text-[9px] font-bold flex flex-col items-center justify-center gap-1 shadow transition-all cursor-pointer ${
+                    deliveredStops[currentStop.id]
+                      ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                      : 'bg-gradient-to-r from-orange-500 to-amber-500 text-white hover:brightness-110 active:scale-95'
+                  }`}
+                >
+                  <PenTool size={13} />
+                  <span>{deliveredStops[currentStop.id] ? 'Liquidado' : 'Cobrar / POD'}</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -1092,14 +1203,16 @@ export default function RouteScreen() {
                   <Share2 size={12} />
                   <span>WhatsApp</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => handleOpenPod(shop)}
-                  className="flex-1 py-1.5 px-1.5 rounded-lg bg-[var(--color-role-primary)] text-white text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer"
-                >
-                  <PenTool size={12} />
-                  <span>{isDelivered ? 'Firma' : 'Cobrar'}</span>
-                </button>
+                {!isCedisMonitor && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenPod(shop)}
+                    className="flex-1 py-1.5 px-1.5 rounded-lg bg-[var(--color-role-primary)] text-white text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <PenTool size={12} />
+                    <span>{isDelivered ? 'Firma' : 'Cobrar'}</span>
+                  </button>
+                )}
               </div>
             </div>
           );
@@ -1248,7 +1361,7 @@ export default function RouteScreen() {
           <div className="p-3 rounded-xl bg-[var(--color-role-primary)]/10 border border-[var(--color-role-primary)]/30 flex items-center justify-between">
             <div>
               <span className="text-[10px] font-bold uppercase tracking-wider text-text-muted block">
-                Total Neto a Entregar en CEDIS
+                {isCedisMonitor ? 'Total Neto Esperado en CEDIS' : 'Total Neto a Entregar en CEDIS'}
               </span>
               <span className="text-xs text-text-muted">Efectivo + SPEI + Pagarés VMI</span>
             </div>
@@ -1257,40 +1370,53 @@ export default function RouteScreen() {
             </span>
           </div>
 
-          <div>
-            <label className="text-[10px] font-bold uppercase text-text-muted block mb-1">
-              Notas de Cierre de Ruta para Gerencia CEDIS
-            </label>
-            <textarea
-              value={settlementNotes}
-              onChange={(e) => setSettlementNotes(e.target.value)}
-              rows={2}
-              className="w-full px-3 py-2 text-xs rounded-xl bg-bg-main border border-border-subtle text-text-main focus:outline-none"
-            />
-          </div>
+          {isCedisMonitor ? (
+            <div className="p-3.5 rounded-xl bg-bg-main border border-border-subtle text-xs text-text-muted leading-relaxed flex items-start gap-2.5">
+              <Eye size={16} className="text-[var(--color-role-primary)] shrink-0 mt-0.5" />
+              <span>
+                Modo Supervisión CEDIS: los cobros en entrega y el cierre de caja son registrados exclusivamente por el chofer asignado (Camión #402).
+              </span>
+            </div>
+          ) : (
+            <>
+              <div>
+                <label className="text-[10px] font-bold uppercase text-text-muted block mb-1">
+                  Notas de Cierre de Ruta para Gerencia CEDIS
+                </label>
+                <textarea
+                  value={settlementNotes}
+                  onChange={(e) => setSettlementNotes(e.target.value)}
+                  rows={2}
+                  className="w-full px-3 py-2 text-xs rounded-xl bg-bg-main border border-border-subtle text-text-main focus:outline-none"
+                />
+              </div>
 
-          <button
-            type="button"
-            onClick={handleSaveRouteSettlement}
-            className="w-full py-3 rounded-xl bg-[var(--color-role-primary)] hover:brightness-110 active:scale-98 text-[var(--color-text-light)] font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md cursor-pointer"
-          >
-            <Send size={14} />
-            <span>
-              {settlementSent ? 'Corte de Caja Enviado a CEDIS ✓' : 'Enviar Corte de Caja a CEDIS Altamira'}
-            </span>
-          </button>
+              <button
+                type="button"
+                onClick={handleSaveRouteSettlement}
+                className="w-full py-3 rounded-xl bg-[var(--color-role-primary)] hover:brightness-110 active:scale-98 text-[var(--color-text-light)] font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-md cursor-pointer"
+              >
+                <Send size={14} />
+                <span>
+                  {settlementSent ? 'Corte de Caja Enviado a CEDIS ✓' : 'Enviar Corte de Caja a CEDIS Altamira'}
+                </span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      {/* Modal de Firma Digital, Cobranza y Mermas (POD) */}
-      <SignaturePadModal
-        isOpen={isPodOpen}
-        onClose={() => setIsPodOpen(false)}
-        shopName={selectedStopForPod?.name || 'Tienda en Ruta'}
-        orderId={selectedStopForPod?.id ? `FOLIO-${selectedStopForPod.id.toUpperCase()}` : 'ORD-MX-9821'}
-        orderTotal={1800}
-        onConfirmDelivery={handleConfirmDelivery}
-      />
+      {/* Modal de Firma Digital, Cobranza y Mermas (POD) - Solo Chofer */}
+      {!isCedisMonitor && (
+        <SignaturePadModal
+          isOpen={isPodOpen}
+          onClose={() => setIsPodOpen(false)}
+          shopName={selectedStopForPod?.name || 'Tienda en Ruta'}
+          orderId={selectedStopForPod?.id ? `FOLIO-${selectedStopForPod.id.toUpperCase()}` : 'ORD-MX-9821'}
+          orderTotal={1800}
+          onConfirmDelivery={handleConfirmDelivery}
+        />
+      )}
 
       {/* Modal de Remisión / Ticket PDF y Térmico Bluetooth */}
       <RemisionTicketModal
